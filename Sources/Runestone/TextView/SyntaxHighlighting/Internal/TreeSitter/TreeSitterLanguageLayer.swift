@@ -70,7 +70,7 @@ extension TreeSitterLanguageLayer {
         queryStringView = stringView
         tree?.apply(edit)
         let lineChangeSet = LineChangeSet()
-        markRowsEdited(from: edit.startPoint.row, to: edit.newEndPoint.row, in: lineChangeSet)
+        markLinesEdited(fromByte: edit.startByte, toByte: edit.newEndByte, in: lineChangeSet)
         lineChangeSet.union(with: updateChildLayers(applying: edit, changedRanges: []))
         return lineChangeSet
     }
@@ -85,7 +85,7 @@ extension TreeSitterLanguageLayer {
             let changedRanges = oldTree.rangesChanged(comparingTo: newTree)
             changedByteRanges = changedRanges.map { ByteRange(from: $0.startByte, to: $0.endByte) }
             for changedRange in changedRanges {
-                markRowsEdited(from: changedRange.startPoint.row, to: changedRange.endPoint.row, in: lineChangeSet)
+                markLinesEdited(fromByte: changedRange.startByte, toByte: changedRange.endByte, in: lineChangeSet)
             }
         }
         tree = newTree
@@ -129,10 +129,7 @@ extension TreeSitterLanguageLayer {
         let changed = dirty.map { ByteRange(from: ByteCount($0.start), to: ByteCount($0.end)) }
         let lineChangeSet = LineChangeSet()
         for range in changed {
-            let lastRow = max(lineManager.lineCount - 1, 0)
-            let startRow = lineManager.linePosition(at: range.lowerBound.utf16Length)?.row ?? lastRow
-            let endRow = lineManager.linePosition(at: range.upperBound.utf16Length)?.row ?? lastRow
-            markRowsEdited(from: UInt32(startRow), to: UInt32(endRow), in: lineChangeSet)
+            markLinesEdited(fromByte: range.lowerBound, toByte: range.upperBound, in: lineChangeSet)
         }
         lineChangeSet.union(with: updateChildLayers(applying: nil, changedRanges: changed))
         return lineChangeSet
@@ -144,10 +141,15 @@ extension TreeSitterLanguageLayer {
         return apply(nil, parsing: ranges)
     }
 
-    private func markRowsEdited(from startRow: UInt32, to endRow: UInt32, in lineChangeSet: LineChangeSet) {
+    /// Relay: marks the lines a byte range touches. Uses bytes, not tree-sitter rows: tree-sitter counts
+    /// only LF as a line break while the line manager also counts a lone CR, so in CR files the rows
+    /// disagree (and an end row before the start row used to trap).
+    private func markLinesEdited(fromByte startByte: ByteCount, toByte endByte: ByteCount, in lineChangeSet: LineChangeSet) {
         let lastRow = lineManager.lineCount - 1
         guard lastRow >= 0 else { return }
-        for row in Int(startRow) ... min(Int(max(startRow, endRow)), lastRow) {
+        let startRow = lineManager.line(containingByteAt: startByte)?.index ?? lastRow
+        let endRow = lineManager.line(containingByteAt: max(startByte, endByte))?.index ?? lastRow
+        for row in min(startRow, lastRow) ... min(max(startRow, endRow), lastRow) {
             lineChangeSet.markLineEdited(lineManager.line(atRow: row))
         }
     }
@@ -184,12 +186,7 @@ extension TreeSitterLanguageLayer {
             let changedRanges = oldTree.rangesChanged(comparingTo: newTree)
             changedByteRanges = changedRanges.map { ByteRange(from: $0.startByte, to: $0.endByte) }
             for changedRange in changedRanges {
-                let startRow = Int(changedRange.startPoint.row)
-                let endRow = Int(changedRange.endPoint.row)
-                for row in startRow ... endRow {
-                    let line = lineManager.line(atRow: row)
-                    lineChangeSet.markLineEdited(line)
-                }
+                markLinesEdited(fromByte: changedRange.startByte, toByte: changedRange.endByte, in: lineChangeSet)
             }
         }
         let childLineChangeSet = updateChildLayers(applying: edit, changedRanges: changedByteRanges)

@@ -968,6 +968,21 @@ open class TextView: UIScrollView {
 
     /// Inserts text at the location of the caret or, if no selection or caret is present, at the end of the text.
     /// - Parameter text: A string to insert.
+    /// Relay: true while the Paste command asks `textView(_:shouldChangeTextIn:replacementText:)` about the
+    /// pasted text, so the host can treat pasted text differently from typed or replaced text.
+    public var isPasting: Bool {
+        textInputView.isPasting
+    }
+
+    /// Relay test hook: runs the Paste command with `string` as the pasteboard's text (tests cannot use the
+    /// system pasteboard without a permission prompt).
+    @_spi(RelayTesting) public func paste(string: String) {
+        let provider = textInputView.pasteboardStringProvider
+        textInputView.pasteboardStringProvider = { string }
+        defer { textInputView.pasteboardStringProvider = provider }
+        textInputView.paste(nil)
+    }
+
     open func insertText(_ text: String) {
         textInputView.inputDelegate?.selectionWillChange(textInputView)
         textInputView.insertText(text, fromKeyboard: false)
@@ -1683,7 +1698,8 @@ extension TextView: TextInputViewDelegate {
     }
 
     func textInputView(_ view: TextInputView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-        if textInputView.isRestoringPreviouslyDeletedText || view.isUpdatingMarkedText || view.isApplyingSystemTextReplacement {
+        if textInputView.isRestoringPreviouslyDeletedText || view.isUpdatingMarkedText || view.isApplyingSystemTextReplacement
+            || view.isPasting {
             // Let UIKit compose marked text without inserting or skipping character pairs.
             // This also applies when UIKit restores text while combining Korean characters.
             return editorDelegate?.textView(self, shouldChangeTextIn: range, replacementText: text) ?? true

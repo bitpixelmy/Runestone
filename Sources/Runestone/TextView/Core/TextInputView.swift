@@ -793,6 +793,8 @@ final class TextInputView: UIView, UITextInput {
     // MARK: - Contents
     weak var delegate: TextInputViewDelegate?
     var pasteboardStringProvider: () -> String? = { UIPasteboard.general.string }
+    /// Relay: true while `paste(_:)` asks whether the pasted text may be inserted.
+    private(set) var isPasting = false
     var string: NSString {
         get {
             stringView.string
@@ -1184,7 +1186,11 @@ final class TextInputView: UIView, UITextInput {
         let delegate = inputDelegate
         delegate?.selectionWillChange(self)
         defer { delegate?.selectionDidChange(self) }
-        guard isCurrent(), shouldChangeText(in: selectedRange, replacementText: string), isCurrent() else { return }
+        // Relay: pasted text is literal, so it never opens or steps over a character pair.
+        isPasting = true
+        let shouldPaste = isCurrent() && shouldChangeText(in: selectedRange, replacementText: string) && isCurrent()
+        isPasting = false
+        guard shouldPaste else { return }
         var installedSelectionRevision: UUID?
         let didReplace = replaceText(in: selectedRange, with: string, isStillValid: isCurrent,
             didInstallSelection: { installedSelectionRevision = self.selectionGeneration })
@@ -1702,7 +1708,9 @@ extension TextInputView {
         // Just before calling deleteBackward(), UIKit will set the selected range to a range of length 1, if the selected range has a length of 0.
         // In that case we want to undo to a selected range of length 0, so we construct our range here and pass it all the way to the undo operation.
         let selectedRangeAfterUndo: NSRange
-        if deleteRange.length == 1 {
+        // Relay: also when the deletion grew beyond UIKit's one-unit selection (an indent level, a character
+        // pair, an emoji, a CRLF); restoring that selection would leave part of the text highlighted.
+        if deleteRange.length == 1 || selectedRange.length == 1 {
             selectedRangeAfterUndo = NSRange(location: selectedRange.upperBound, length: 0)
         } else {
             selectedRangeAfterUndo = selectedRange
@@ -1990,7 +1998,10 @@ extension TextInputView {
             let version = textInputView.textMutationVersion
             textInputView.inputDelegate?.selectionWillChange(textInputView)
             if textInputView.textMutationVersion == version, textInputView.replaceText(in: range, with: text) {
-                textInputView.selectedRange = oldSelectedRange
+                // Relay: redo puts the caret after the re-applied text; undo restores the selection from before the edit.
+                textInputView.selectedRange = textInputView.timedUndoManager.isRedoing
+                    ? NSRange(location: range.location + text.utf16.count, length: 0)
+                    : oldSelectedRange
                 textInputView.resetWritingToolsUndoBaseline()
             }
             textInputView.inputDelegate?.selectionDidChange(textInputView)

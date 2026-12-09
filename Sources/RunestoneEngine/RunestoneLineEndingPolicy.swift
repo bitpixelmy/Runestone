@@ -28,6 +28,19 @@ public enum RunestoneLineEndingPolicy {
               range.length <= snapshot.length - range.location else { return nil }
         let end = range.location + range.length
         guard isBoundary(range.location, in: snapshot), isBoundary(end, in: snapshot) else { return nil }
+        let chosen = chooseNewline(in: snapshot, replacing: range, end: end)
+        // Relay: a lone CR right before an LF, or a lone LF right after a CR, would merge with it into one
+        // CRLF and Return would add no line. Use CRLF there, which stays a line break of its own.
+        if chosen == Ending.cr.rawValue, end < snapshot.length, snapshot.character(at: end) == 0x0A {
+            return Ending.crlf.rawValue
+        }
+        if chosen == Ending.lf.rawValue, range.location > 0, snapshot.character(at: range.location - 1) == 0x0D {
+            return Ending.crlf.rawValue
+        }
+        return chosen
+    }
+
+    private static func chooseNewline(in snapshot: NSString, replacing range: NSRange, end: Int) -> String {
         let before = previousEnding(in: snapshot, before: range.location)
         let after = nextEnding(in: snapshot, from: end)
         switch (before, after) {

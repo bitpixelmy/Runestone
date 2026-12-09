@@ -33,12 +33,24 @@ extension TreeSitterTextRange {
         guard edit.oldEndByte < startByte else {
             return nil
         }
+        // tree-sitter's point_add(new_end, point_sub(point, old_end)), without unsigned underflow.
+        // Points can disagree with bytes: Runestone counts a lone CR as a line break and tree-sitter
+        // does not, so a range on a CR-separated line can report a row before the edit's end row.
+        // Bytes decide what is parsed; points only need to stay in range.
         func translate(_ point: TreeSitterTextPoint) -> TreeSitterTextPoint {
-            let row = edit.newEndPoint.row + (point.row - edit.oldEndPoint.row)
-            let column = point.row == edit.oldEndPoint.row
-                ? edit.newEndPoint.column + (point.column - edit.oldEndPoint.column)
-                : point.column
-            return TreeSitterTextPoint(row: row, column: column)
+            let oldEnd = edit.oldEndPoint, newEnd = edit.newEndPoint
+            let deltaRow: UInt32, deltaColumn: UInt32
+            if point.row > oldEnd.row {
+                deltaRow = point.row - oldEnd.row
+                deltaColumn = point.column
+            } else {
+                deltaRow = 0
+                deltaColumn = point.column >= oldEnd.column ? point.column - oldEnd.column : 0
+            }
+            if deltaRow > 0 {
+                return TreeSitterTextPoint(row: newEnd.row &+ deltaRow, column: deltaColumn)
+            }
+            return TreeSitterTextPoint(row: newEnd.row, column: newEnd.column &+ deltaColumn)
         }
         return TreeSitterTextRange(
             startPoint: translate(startPoint),

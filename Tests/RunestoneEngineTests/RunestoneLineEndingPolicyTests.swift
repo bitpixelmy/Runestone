@@ -26,7 +26,9 @@ final class RunestoneLineEndingPolicyTests: XCTestCase {
         let middle = predominant.range(of: "b").location
         XCTAssertEqual(RunestoneLineEndingPolicy.newline(in: predominant, replacing: NSRange(location: middle, length: 0)), "\r\n")
         let tie = "a\rb\nc" as NSString
-        XCTAssertEqual(RunestoneLineEndingPolicy.newline(in: tie, replacing: NSRange(location: 2, length: 0)), "\n")
+        XCTAssertEqual(RunestoneLineEndingPolicy.newline(in: tie, replacing: NSRange(location: 3, length: 0)), "\n")
+        // Relay: at location 2 (right after the lone CR) the LF fallback would merge into a CRLF.
+        XCTAssertEqual(RunestoneLineEndingPolicy.newline(in: tie, replacing: NSRange(location: 2, length: 0)), "\r\n")
         let unicodeMajority = "a\u{2028}b\rc\u{2028}d" as NSString
         XCTAssertEqual(RunestoneLineEndingPolicy.newline(in: unicodeMajority, replacing: NSRange(location: 2, length: 0)), "\u{2028}")
     }
@@ -69,4 +71,19 @@ final class RunestoneLineEndingPolicyTests: XCTestCase {
         }
         XCTAssertEqual(RunestoneLineEndingPolicy.newline(in: text, replacing: NSRange(location: 1, length: 2)), "\r\n")
     }
+
+    /// Relay: a newline that would merge with a neighbouring CR or LF into one CRLF becomes CRLF itself.
+    func testNewlineNeverMergesWithANeighbour() {
+        // CR chosen (CR majority), caret right before an LF.
+        let beforeLF = "a\rb\rc\rd|\ne" as NSString
+        let caret = beforeLF.range(of: "|").location
+        let text = beforeLF.replacingCharacters(in: NSRange(location: caret, length: 1), with: "") as NSString
+        XCTAssertEqual(RunestoneLineEndingPolicy.newline(in: text, replacing: NSRange(location: caret, length: 0)), "\r\n")
+        // LF chosen, caret right after a lone CR.
+        let afterCR = "x\ry\nz\n" as NSString // neighbours disagree; LF is the majority
+        XCTAssertEqual(RunestoneLineEndingPolicy.newline(in: afterCR, replacing: NSRange(location: 2, length: 0)), "\r\n")
+        // No neighbour: unchanged.
+        XCTAssertEqual(RunestoneLineEndingPolicy.newline(in: "a\rb\rc" as NSString, replacing: NSRange(location: 1, length: 0)), "\r")
+    }
 }
+
