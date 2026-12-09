@@ -27,6 +27,31 @@ final class TreeSitterInternalLanguageMode: InternalLanguageMode {
     private var parseOperation: Operation?
     private var foldingOperation: Operation?
 
+    // MARK: Deferred root parsing (Relay)
+    /// Called on the main thread when a background parse changed the syntax of some lines.
+    var linesChangedAsynchronously: ((LineChangeSet) -> Void)?
+    /// Re-parse synchronously while the last root re-parse took less than this.
+    static let synchronousParseBudget: TimeInterval = 0.012
+    /// With no measurement yet, documents longer than this (UTF-16 units) start deferred.
+    static let deferredParseInitialLength = 32 * 1024
+    private let backgroundParser = TreeSitterParser(encoding: TSInputEncoding.preferredUTF16)
+    private let backgroundQueue = DispatchQueue(label: "TreeSitterLanguageMode.reparse", qos: .userInitiated)
+    private var lastRootParseDuration: TimeInterval?
+    private var isBackgroundParseRunning = false
+    private var needsBackgroundParse = false
+    /// Edits made while the first (asynchronous) parse runs; replayed when it completes.
+    private var editsDuringInitialParse: [TreeSitterInputEdit] = []
+    /// Edits made while a background parse runs; replayed onto its result.
+    private var editsDuringBackgroundParse: [TreeSitterInputEdit] = []
+    /// Bumped by a full parse, which makes any running background parse obsolete.
+    private var documentGeneration = 0
+    /// For tests: defer every re-parse regardless of size or timing.
+    var forceDeferredParsing = false
+    /// For tests: each background parse waits for one signal before it starts.
+    var backgroundParseGate: DispatchSemaphore?
+    /// For tests: true while a deferred re-parse is pending or running.
+    var hasPendingParse: Bool { isBackgroundParseRunning || needsBackgroundParse }
+
     init(language: TreeSitterInternalLanguage, languageProvider: TreeSitterLanguageProvider?, stringView: StringView, lineManager: LineManager) {
         self.stringView = stringView
         self.lineManager = lineManager
@@ -47,6 +72,7 @@ final class TreeSitterInternalLanguageMode: InternalLanguageMode {
     }
 
     func parse(_ text: NSString) {
+        resetDeferredParsing()
         foldingOperation?.cancel()
         parseOperation?.cancel()
         parseOperation = nil
@@ -63,6 +89,7 @@ final class TreeSitterInternalLanguageMode: InternalLanguageMode {
     }
 
     func parse(_ text: NSString, completion: @escaping ((Bool) -> Void)) {
+        resetDeferredParsing()
         foldingOperation?.cancel()
         parseOperation?.cancel()
         parseOperation = nil
@@ -83,7 +110,10 @@ final class TreeSitterInternalLanguageMode: InternalLanguageMode {
                 return !operation.isCancelled
             }
             DispatchQueue.main.async {
-                if self.parseOperation === operation { self.parseOperation = nil }
+                if self.parseOperation === operation {
+                    self.parseOperation = nil
+                    self.replayEditsDuringInitialParse(finished: finished && !operation.isCancelled)
+                }
                 completion(finished && !operation.isCancelled)
             }
         }
@@ -93,10 +123,6 @@ final class TreeSitterInternalLanguageMode: InternalLanguageMode {
 
     func textDidChange(_ change: TextChange) -> LineChangeSet {
         foldingOperation?.cancel()
-        parseOperation?.cancel()
-        parseOperation = nil
-        parseLock.lock()
-        defer { parseLock.unlock() }
         let bytesRemoved = change.byteRange.length
         let bytesAdded = change.bytesAdded
         let edit = TreeSitterInputEdit(
@@ -106,9 +132,120 @@ final class TreeSitterInternalLanguageMode: InternalLanguageMode {
             startPoint: TreeSitterTextPoint(change.startLinePosition),
             oldEndPoint: TreeSitterTextPoint(change.oldEndLinePosition),
             newEndPoint: TreeSitterTextPoint(change.newEndLinePosition))
+        if parseOperation != nil {
+            // Relay: the first parse is still running. Waiting for it froze typing for as long as the
+            // parse took; queue the edit and replay it when the parse completes.
+            editsDuringInitialParse.append(edit)
+            return LineChangeSet()
+        }
+        parseLock.lock()
+        defer { parseLock.unlock() }
+        if shouldDeferParse() {
+            let changes = rootLanguageLayer.applyDeferringParse(edit)
+            highlightStringView = nil
+            if isBackgroundParseRunning {
+                editsDuringBackgroundParse.append(edit)
+            }
+            needsBackgroundParse = true
+            DispatchQueue.main.async { [weak self] in self?.startBackgroundParseIfNeeded() }
+            return changes
+        }
+        let start = CFAbsoluteTimeGetCurrent()
         let changes = rootLanguageLayer.apply(edit)
+        lastRootParseDuration = CFAbsoluteTimeGetCurrent() - start
         highlightStringView = nil
         return changes
+    }
+
+    private func replayEditsDuringInitialParse(finished: Bool) {
+        let edits = editsDuringInitialParse
+        editsDuringInitialParse = []
+        guard finished, !edits.isEmpty else {
+            return
+        }
+        parseLock.withLock {
+            _ = rootLanguageLayer.applyEditsDeferringParse(edits)
+            if linesChangedAsynchronously == nil {
+                _ = rootLanguageLayer.reparse()
+            }
+        }
+        highlightStringView = nil
+        if linesChangedAsynchronously != nil {
+            needsBackgroundParse = true
+            startBackgroundParseIfNeeded()
+        }
+    }
+
+    private func shouldDeferParse() -> Bool {
+        guard linesChangedAsynchronously != nil, rootLanguageLayer.tree != nil else {
+            return false
+        }
+        if forceDeferredParsing || isBackgroundParseRunning || needsBackgroundParse {
+            return true
+        }
+        if let lastRootParseDuration {
+            return lastRootParseDuration >= Self.synchronousParseBudget
+        }
+        return stringView.string.length > Self.deferredParseInitialLength
+    }
+
+    private func resetDeferredParsing() {
+        documentGeneration &+= 1
+        needsBackgroundParse = false
+        editsDuringInitialParse = []
+        editsDuringBackgroundParse = []
+        lastRootParseDuration = nil
+    }
+
+    /// Main thread. Coalesces: at most one background parse runs; edits made meanwhile are
+    /// replayed onto its result and trigger one more parse.
+    private func startBackgroundParseIfNeeded() {
+        guard needsBackgroundParse, !isBackgroundParseRunning else {
+            return
+        }
+        guard let oldTree = parseLock.withLock({ rootLanguageLayer.tree?.copy() }) else {
+            needsBackgroundParse = false
+            return
+        }
+        needsBackgroundParse = false
+        isBackgroundParseRunning = true
+        editsDuringBackgroundParse = []
+        let text = NSString(string: stringView.string as String)
+        let generation = documentGeneration
+        let languagePointer = rootLanguageLayer.language.languagePointer
+        let parser = backgroundParser
+        let gate = backgroundParseGate
+        backgroundQueue.async { [weak self] in
+            gate?.wait()
+            parser.language = languagePointer
+            parser.removeAllIncludedRanges()
+            let start = CFAbsoluteTimeGetCurrent()
+            let newTree = parser.parse(text, oldTree: oldTree)
+            let duration = CFAbsoluteTimeGetCurrent() - start
+            DispatchQueue.main.async {
+                self?.finishBackgroundParse(newTree, duration: duration, generation: generation)
+            }
+        }
+    }
+
+    private func finishBackgroundParse(_ newTree: TreeSitterTree?, duration: TimeInterval, generation: Int) {
+        isBackgroundParseRunning = false
+        let edits = editsDuringBackgroundParse
+        editsDuringBackgroundParse = []
+        guard generation == documentGeneration, let newTree else {
+            startBackgroundParseIfNeeded()
+            return
+        }
+        for edit in edits {
+            newTree.apply(edit)
+        }
+        let changes = parseLock.withLock { rootLanguageLayer.install(parsedTree: newTree) }
+        highlightStringView = nil
+        lastRootParseDuration = duration
+        if !changes.editedLines.isEmpty {
+            linesChangedAsynchronously?(changes)
+        }
+        startBackgroundParseIfNeeded()
     }
 
     func captures(in range: ByteRange) -> [TreeSitterCapture] {
@@ -166,7 +303,7 @@ final class TreeSitterInternalLanguageMode: InternalLanguageMode {
 
     /// Called on the editor thread, before any further text mutation. Tree copies
     /// are per request; predicate text is shared until the next parse or edit.
-    func makeHighlightSnapshot() -> TreeSitterHighlightSnapshot {
+    func makeHighlightSnapshot(in range: ByteRange? = nil) -> TreeSitterHighlightSnapshot {
         parseLock.withLock {
             let stableStringView: StringView
             if let cachedStringView = highlightStringView {
@@ -176,7 +313,7 @@ final class TreeSitterInternalLanguageMode: InternalLanguageMode {
                 highlightStringView = stableStringView
             }
             return TreeSitterHighlightSnapshot(
-                layers: rootLanguageLayer.highlightSnapshotLayers(), stringView: stableStringView)
+                layers: rootLanguageLayer.highlightSnapshotLayers(in: range), stringView: stableStringView)
         }
     }
 
@@ -192,7 +329,12 @@ final class TreeSitterInternalLanguageMode: InternalLanguageMode {
     func strategyForInsertingLineBreak(from startLinePosition: LinePosition,
                                        to endLinePosition: LinePosition,
                                        using indentStrategy: IndentStrategy) -> InsertLineBreakIndentStrategy {
-        parseLock.lock()
+        // Relay: while the first parse runs, keep the current line's indentation instead of waiting.
+        guard parseOperation == nil, parseLock.try() else {
+            let line = lineManager.line(atRow: startLinePosition.row)
+            return InsertLineBreakIndentStrategy(indentLevel: currentIndentLevel(of: line, using: indentStrategy),
+                                                 insertExtraLineBreak: false)
+        }
         defer { parseLock.unlock() }
         let startLayerAndNode = rootLanguageLayer.layerAndNode(at: startLinePosition)
         let endLayerAndNode = rootLanguageLayer.layerAndNode(at: endLinePosition)
@@ -215,7 +357,9 @@ final class TreeSitterInternalLanguageMode: InternalLanguageMode {
     }
 
     func syntaxNode(at linePosition: LinePosition) -> SyntaxNode? {
-        parseLock.lock()
+        guard parseOperation == nil, parseLock.try() else {
+            return nil
+        }
         defer { parseLock.unlock() }
         if let node = rootLanguageLayer.layerAndNode(at: linePosition)?.node, let type = node.type {
             let startLocation = TextLocation(LinePosition(node.startPoint))

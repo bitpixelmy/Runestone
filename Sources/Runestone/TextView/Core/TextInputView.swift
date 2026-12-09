@@ -945,6 +945,14 @@ final class TextInputView: UIView, UITextInput {
                 indentController.languageMode = languageMode
                 if let treeSitterLanguageMode = languageMode as? TreeSitterInternalLanguageMode {
                     treeSitterLanguageMode.delegate = self
+                    // Relay: large documents re-parse after an edit in the background; redraw the
+                    // lines whose syntax that parse changed.
+                    treeSitterLanguageMode.linesChangedAsynchronously = { [weak self] lineChangeSet in
+                        guard let self else { return }
+                        self.layoutManager.redisplayLines(withIDs: Set(lineChangeSet.editedLines.map(\.id)))
+                        self.layoutManager.setNeedsLayout()
+                        self.layoutManager.layoutIfNeeded()
+                    }
                 }
             }
         }

@@ -62,7 +62,7 @@ final class TreeSitterSyntaxHighlightProvider {
 
     func highlights(in byteRange: ByteRange, completion: @escaping AsyncCompletion) {
         cancel()
-        let resources = TreeSitterHighlightRequest(snapshot: languageMode.makeHighlightSnapshot())
+        let resources = TreeSitterHighlightRequest(snapshot: languageMode.makeHighlightSnapshot(in: byteRange))
         let operation = BlockOperation()
         let request = TreeSitterSyntaxHighlightRequest(completion: completion)
         operation.addExecutionBlock { [weak operation, weak resources] in

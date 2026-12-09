@@ -53,6 +53,14 @@ final class TreeSitterLanguageLayerStore {
         store.removeValue(forKey: key)
     }
 
+    func replaceAll(with layers: [UnsafeRawPointer: TreeSitterLanguageLayer]) {
+        defer {
+            semaphore.signal()
+        }
+        semaphore.wait()
+        store = layers
+    }
+
     func removeAll() {
         defer {
             semaphore.signal()

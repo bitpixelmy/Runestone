@@ -28,6 +28,32 @@ final class TreeSitterParser {
         ts_parser_delete(pointer)
     }
 
+    /// Relay: the document encoded once, shared by every layer of one full parse. Encoding the whole
+    /// string per injected layer made opening a file O(layers × length).
+    final class EncodedText {
+        let bytes: UnsafePointer<Int8>
+        let length: Int
+        init?(_ string: NSString, encoding: TSInputEncoding) {
+            guard string.length > 0, let stringEncoding = encoding.stringEncoding else {
+                return nil
+            }
+            var usedLength = 0
+            guard let buffer = string.getAllBytes(withEncoding: stringEncoding, usedLength: &usedLength) else {
+                return nil
+            }
+            bytes = buffer
+            length = usedLength
+        }
+        deinit {
+            bytes.deallocate()
+        }
+    }
+
+    func parse(_ text: EncodedText, oldTree: TreeSitterTree? = nil) -> TreeSitterTree? {
+        let newTreePointer = ts_parser_parse_string_encoding(pointer, oldTree?.pointer, text.bytes, UInt32(text.length), encoding)
+        return newTreePointer.map(TreeSitterTree.init)
+    }
+
     func parse(_ string: NSString, oldTree: TreeSitterTree? = nil) -> TreeSitterTree? {
         guard string.length > 0 else {
             return nil
