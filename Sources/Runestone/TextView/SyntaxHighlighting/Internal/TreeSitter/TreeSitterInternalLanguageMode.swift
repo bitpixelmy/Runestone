@@ -386,4 +386,12 @@ extension TreeSitterInternalLanguageMode: TreeSitterParserDelegate {
     func parser(_ parser: TreeSitterParser, bytesAt byteIndex: ByteCount) -> TreeSitterTextProviderResult? {
         delegate?.treeSitterLanguageMode(self, bytesAt: byteIndex)
     }
+
+    /// Relay test hook: the captures the highlighter would use, across all layers, as
+    /// "name@byteLocation+byteLength".
+    func capturesForTesting(in range: ByteRange) -> [String] {
+        rootLanguageLayer.captures(in: range).map { "\($0.name)@\($0.byteRange.location.value)+\($0.byteRange.length.value)" }
+    }
+
+    func treeDescriptionForTesting() -> [String] { rootLanguageLayer.treeDescriptionForTesting() }
 }

@@ -1325,6 +1325,39 @@ final class TextInputView: UIView, UITextInput {
         }
     }
 
+    /// Relay test hook: see `TextView.syntaxCapturesForTesting`.
+    func syntaxCapturesForTesting() -> [String]? {
+        guard let mode = languageMode as? TreeSitterInternalLanguageMode else { return nil }
+        return mode.capturesForTesting(in: ByteRange(utf16Range: NSRange(location: 0, length: stringView.string.length)))
+    }
+
+    func repaintAllForTesting() {
+        for controller in lineControllerStorage { controller.invalidateSyntaxHighlighting() }
+        layoutManager.setNeedsLayout()
+        layoutManager.layoutIfNeeded()
+    }
+
+    func syntaxTreesForTesting() -> [String]? {
+        (languageMode as? TreeSitterInternalLanguageMode)?.treeDescriptionForTesting()
+    }
+
+    /// Relay test hook: see `TextView.renderedColorsForTesting`.
+    func renderedColorsForTesting(row: Int) -> [String]? {
+        guard row >= 0, row < lineManager.lineCount else { return nil }
+        let line = lineManager.line(atRow: row)
+        guard let controller = lineControllerStorage[line.id], let attributed = controller.attributedString else { return nil }
+        var runs: [String] = []
+        attributed.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: attributed.length)) { value, range, _ in
+            let color = (value as? UIColor).map { color -> String in
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                color.getRed(&r, green: &g, blue: &b, alpha: &a)
+                return String(format: "%02X%02X%02X%02X", Int(r * 255), Int(g * 255), Int(b * 255), Int(a * 255))
+            } ?? "none"
+            runs.append("\(range.location)+\(range.length):\(color)")
+        }
+        return runs
+    }
+
     func syntaxNode(at location: Int) -> SyntaxNode? {
         if let linePosition = lineManager.linePosition(at: location) {
             return languageMode.syntaxNode(at: linePosition)

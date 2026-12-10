@@ -26,6 +26,20 @@ open class TextView: UIScrollView {
         }
     }
     /// The text that the text view displays.
+    /// Relay: the live text, for reading a few characters or the length without copying the
+    /// document (`text` converts all of it to a `String`: ~90 ms at 20 MB). It changes with every
+    /// edit: read it and let it go; never keep it or hand it to another thread (use `textSnapshot`).
+    public var liveText: NSString {
+        textInputView.string
+    }
+
+    /// Relay: an immutable copy of the text, taken in well under a millisecond at 5 MB. Reading `text`
+    /// converts the UTF-16 storage to a Swift string (12 ms at 5 MB); convert this copy off the main
+    /// thread instead.
+    public var textSnapshot: NSString {
+        textInputView.string.copy() as! NSString
+    }
+
     public var text: String {
         get {
             textInputView.string as String
@@ -976,6 +990,28 @@ open class TextView: UIScrollView {
 
     /// Relay test hook: runs the Paste command with `string` as the pasteboard's text (tests cannot use the
     /// system pasteboard without a permission prompt).
+    /// Relay test hook: every syntax capture of the document as "name@byteLocation+byteLength", sorted
+    /// as the highlighter uses them. Nil without a Tree-sitter language.
+    @_spi(RelayTesting) public func syntaxCapturesForTesting() -> [String]? {
+        textInputView.syntaxCapturesForTesting()
+    }
+
+    /// Relay test hook: re-highlights every laid-out line from the current trees.
+    @_spi(RelayTesting) public func repaintAllForTesting() {
+        textInputView.repaintAllForTesting()
+    }
+
+    /// Relay test hook: the syntax tree of each layer ("depth language range (s-expression)").
+    @_spi(RelayTesting) public func syntaxTreesForTesting() -> [String]? {
+        textInputView.syntaxTreesForTesting()
+    }
+
+    /// Relay test hook: the foreground-colour runs a line currently paints ("location+length:RRGGBBAA"),
+    /// or nil if that line has not been laid out.
+    @_spi(RelayTesting) public func renderedColorsForTesting(row: Int) -> [String]? {
+        textInputView.renderedColorsForTesting(row: row)
+    }
+
     @_spi(RelayTesting) public func paste(string: String) {
         let provider = textInputView.pasteboardStringProvider
         textInputView.pasteboardStringProvider = { string }

@@ -2,6 +2,11 @@ import TreeSitter
 
 final class TreeSitterNode {
     let rawValue: TSNode
+    /// Relay: whether this node or a descendant is an error or a missing node.
+    var hasError: Bool {
+        ts_node_has_error(rawValue)
+    }
+
     var expressionString: String? {
         if let str = ts_node_string(rawValue) {
             let result = String(cString: str)
@@ -51,6 +56,11 @@ final class TreeSitterNode {
 
     init(node: TSNode) {
         self.rawValue = node
+    }
+
+    /// Relay: the smallest node spanning the byte range.
+    func descendantForByteRange(from startByte: ByteCount, to endByte: ByteCount) -> TreeSitterNode {
+        TreeSitterNode(node: ts_node_descendant_for_byte_range(rawValue, UInt32(startByte.value), UInt32(endByte.value)))
     }
 
     func descendantForRange(from startPoint: TreeSitterTextPoint, to endPoint: TreeSitterTextPoint) -> TreeSitterNode {

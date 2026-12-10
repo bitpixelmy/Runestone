@@ -33,6 +33,11 @@ extension TreeSitterTextRange {
         guard edit.oldEndByte < startByte else {
             return nil
         }
+        return shifted(by: edit)
+    }
+
+    /// Relay: this range moved by `edit`, which must end at or before its start.
+    func shifted(by edit: TreeSitterInputEdit) -> TreeSitterTextRange {
         // tree-sitter's point_add(new_end, point_sub(point, old_end)), without unsigned underflow.
         // Points can disagree with bytes: Runestone counts a lone CR as a line break and tree-sitter
         // does not, so a range on a CR-separated line can report a row before the edit's end row.
